@@ -268,7 +268,7 @@ public class SecurityConfig {
     public GoogleIdTokenVerifier googleIdTokenVerifier() {
         return new GoogleIdTokenVerifier.Builder(new NetHttpTransport(),
             GsonFactory.getDefaultInstance())
-            .setAudience(googleClientIds)
-            .build();
+                .setAudience(googleClientIds)
+                .build();
     }
 }
