@@ -430,49 +430,72 @@ public class OwnSecurityServiceImpl implements OwnSecurityService {
     @Override
     @Transactional
     public SuccessSignInDto signInWithGoogle(String googleToken) {
+        GoogleIdToken idToken = verifyGoogleIdToken(googleToken);
+        if (idToken == null) {
+            throw new BadRequestException(ErrorMessage.INVALID_GOOGLE_TOKEN);
+        }
+
+        GoogleIdToken.Payload payload = idToken.getPayload();
+        if (!Boolean.TRUE.equals(payload.getEmailVerified())) {
+            throw new BadRequestException(ErrorMessage.GOOGLE_EMAIL_NOT_VERIFIED);
+        }
+        String email = payload.getEmail();
+        if (email == null || email.isBlank()) {
+            throw new BadRequestException(ErrorMessage.INVALID_GOOGLE_TOKEN);
+        }
+        String firstName = (String) payload.get("given_name");
+
+        Optional<User> existingUser = userRepo.findByEmail(email);
+
+        User user;
+        if (existingUser.isPresent()) {
+            user = existingUser.get();
+            checkGoogleUserStatus(user);
+        } else {
+            user = User.builder()
+                .email(email)
+                .name(firstName != null ? firstName : email)
+                .firstName(firstName)
+                .role(Role.ROLE_USER)
+                .userStatus(UserStatus.ACTIVATED)
+                .dateOfRegistration(LocalDateTime.now())
+                .lastActivityTime(LocalDateTime.now())
+                .refreshTokenKey(jwtTool.generateTokenKey())
+                .emailNotification(EmailNotification.DISABLED)
+                .rating(AppConstant.DEFAULT_RATING)
+                .build();
+            userRepo.save(user);
+        }
+
+        String accessToken = jwtTool.createAccessToken(user.getEmail(), user.getRole());
+        String refreshToken = jwtTool.createRefreshToken(modelMapper.map(user, UserVO.class));
+
+        return new SuccessSignInDto(
+            user.getId(),
+            accessToken,
+            refreshToken,
+            user.getName(),
+            false);
+    }
+
+    private GoogleIdToken verifyGoogleIdToken(String googleToken) {
         try {
-            GoogleIdToken idToken = googleIdTokenVerifier.verify(googleToken);
-            if (idToken == null) {
-                throw new BadRequestException("Invalid Google token");
-            }
-
-            GoogleIdToken.Payload payload = idToken.getPayload();
-            String email = payload.getEmail();
-            String firstName = (String) payload.get("given_name");
-
-            Optional<User> existingUser = userRepo.findByEmail(email);
-
-            User user;
-            if (existingUser.isPresent()) {
-                user = existingUser.get();
-            } else {
-                user = User.builder()
-                    .email(email)
-                    .name(firstName != null ? firstName : email)
-                    .firstName(firstName)
-                    .role(Role.ROLE_USER)
-                    .userStatus(UserStatus.ACTIVATED)
-                    .dateOfRegistration(LocalDateTime.now())
-                    .lastActivityTime(LocalDateTime.now())
-                    .refreshTokenKey(jwtTool.generateTokenKey())
-                    .emailNotification(EmailNotification.DISABLED)
-                    .rating(AppConstant.DEFAULT_RATING)
-                    .build();
-                userRepo.save(user);
-            }
-
-            String accessToken = jwtTool.createAccessToken(user.getEmail(), user.getRole());
-            String refreshToken = jwtTool.createRefreshToken(modelMapper.map(user, UserVO.class));
-
-            return new SuccessSignInDto(
-                user.getId(),
-                accessToken,
-                refreshToken,
-                user.getName(),
-                false);
+            return googleIdTokenVerifier.verify(googleToken);
         } catch (Exception e) {
             log.error("Google authentication failed", e);
-            throw new BadRequestException("Google authentication failed: " + e.getMessage());
+            throw new BadRequestException(ErrorMessage.GOOGLE_AUTHENTICATION_FAILED);
+        }
+    }
+
+    private void checkGoogleUserStatus(User user) {
+        if (user.getUserStatus() == UserStatus.DEACTIVATED) {
+            throw new BadUserStatusException(ErrorMessage.USER_DEACTIVATED);
+        }
+        if (user.getUserStatus() == UserStatus.BLOCKED) {
+            throw new BadUserStatusException(ErrorMessage.USER_BLOCKED);
+        }
+        if (user.getUserStatus() == UserStatus.CREATED) {
+            throw new BadUserStatusException(ErrorMessage.USER_CREATED);
         }
     }
 }

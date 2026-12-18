@@ -1,5 +1,6 @@
 package greencity.security.service;
 
+import com.google.api.client.googleapis.auth.oauth2.GoogleIdToken;
 import com.google.api.client.googleapis.auth.oauth2.GoogleIdTokenVerifier;
 import greencity.TestConst;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -11,6 +12,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.refEq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -29,6 +31,7 @@ import greencity.entity.VerifyEmail;
 import greencity.enums.Role;
 import greencity.enums.UserStatus;
 import greencity.exception.exceptions.BadRefreshTokenException;
+import greencity.exception.exceptions.BadRequestException;
 import greencity.exception.exceptions.BadUserStatusException;
 import greencity.exception.exceptions.EmailNotVerified;
 import greencity.exception.exceptions.PasswordsDoNotMatchesException;
@@ -39,6 +42,7 @@ import greencity.exception.exceptions.UserDeactivatedException;
 import greencity.exception.exceptions.WrongEmailException;
 import greencity.exception.exceptions.WrongPasswordException;
 import greencity.repository.UserRepo;
+import greencity.security.dto.SuccessSignInDto;
 import greencity.security.dto.ownsecurity.EmployeeSignUpDto;
 import greencity.security.dto.ownsecurity.OwnSignInDto;
 import greencity.security.dto.ownsecurity.OwnSignUpDto;
@@ -51,12 +55,15 @@ import greencity.service.EmailService;
 import greencity.service.UserService;
 import io.jsonwebtoken.ExpiredJwtException;
 
+import java.io.IOException;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Optional;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
@@ -437,5 +444,120 @@ class OwnSecurityServiceImplTest {
         when(userRepo.findByEmail(email)).thenReturn(Optional.of(user));
 
         assertThrows(PasswordsDoNotMatchesException.class, () -> ownSecurityService.setPassword(dto, email));
+    }
+
+    @Test
+    void signInWithGoogleExistingActivatedUser() throws Exception {
+        User user = activatedGoogleUser();
+        UserVO userVO = UserVO.builder().id(1L).email(user.getEmail()).role(Role.ROLE_USER).build();
+        when(googleIdTokenVerifier.verify("google-token"))
+            .thenReturn(googleIdToken(user.getEmail(), true, "Test"));
+        when(userRepo.findByEmail(user.getEmail())).thenReturn(Optional.of(user));
+        when(modelMapper.map(user, UserVO.class)).thenReturn(userVO);
+        when(jwtTool.createAccessToken(user.getEmail(), Role.ROLE_USER)).thenReturn("access");
+        when(jwtTool.createRefreshToken(userVO)).thenReturn("refresh");
+
+        SuccessSignInDto result = ownSecurityService.signInWithGoogle("google-token");
+
+        assertEquals(1L, result.getUserId());
+        assertEquals("access", result.getAccessToken());
+        assertEquals("refresh", result.getRefreshToken());
+        assertEquals("Test", result.getName());
+        assertFalse(result.isOwnRegistrations());
+        verify(userRepo, never()).save(any());
+    }
+
+    @Test
+    void signInWithGoogleCreatesUserWhenEmailIsVerified() throws Exception {
+        when(googleIdTokenVerifier.verify("google-token"))
+            .thenReturn(googleIdToken("new@gmail.com", true, "Ada"));
+        when(userRepo.findByEmail("new@gmail.com")).thenReturn(Optional.empty());
+        when(jwtTool.generateTokenKey()).thenReturn("refresh-key");
+        when(userRepo.save(any(User.class))).thenAnswer(invocation -> {
+            User saved = invocation.getArgument(0);
+            saved.setId(2L);
+            return saved;
+        });
+        when(modelMapper.map(any(User.class), eq(UserVO.class)))
+            .thenReturn(UserVO.builder().id(2L).email("new@gmail.com").role(Role.ROLE_USER).build());
+        when(jwtTool.createAccessToken("new@gmail.com", Role.ROLE_USER)).thenReturn("access");
+        when(jwtTool.createRefreshToken(any(UserVO.class))).thenReturn("refresh");
+
+        SuccessSignInDto result = ownSecurityService.signInWithGoogle("google-token");
+
+        ArgumentCaptor<User> captor = ArgumentCaptor.forClass(User.class);
+        verify(userRepo).save(captor.capture());
+        assertEquals("new@gmail.com", captor.getValue().getEmail());
+        assertEquals("Ada", captor.getValue().getFirstName());
+        assertEquals(UserStatus.ACTIVATED, captor.getValue().getUserStatus());
+        assertEquals(2L, result.getUserId());
+        assertEquals("access", result.getAccessToken());
+    }
+
+    @Test
+    void signInWithGoogleRejectsInactiveUser() throws Exception {
+        for (UserStatus status : List.of(UserStatus.BLOCKED, UserStatus.DEACTIVATED, UserStatus.CREATED)) {
+            User user = activatedGoogleUser();
+            user.setUserStatus(status);
+            when(googleIdTokenVerifier.verify("google-token"))
+                .thenReturn(googleIdToken(user.getEmail(), true, "Test"));
+            when(userRepo.findByEmail(user.getEmail())).thenReturn(Optional.of(user));
+
+            assertThrows(BadUserStatusException.class,
+                () -> ownSecurityService.signInWithGoogle("google-token"));
+        }
+        verify(jwtTool, never()).createAccessToken(anyString(), any());
+    }
+
+    @Test
+    void signInWithGoogleRejectsUnverifiedEmail() throws Exception {
+        when(googleIdTokenVerifier.verify("google-token"))
+            .thenReturn(googleIdToken("test@gmail.com", false, "Test"));
+
+        BadRequestException exception = assertThrows(BadRequestException.class,
+            () -> ownSecurityService.signInWithGoogle("google-token"));
+
+        assertEquals(ErrorMessage.GOOGLE_EMAIL_NOT_VERIFIED, exception.getMessage());
+        verify(userRepo, never()).findByEmail(anyString());
+    }
+
+    @Test
+    void signInWithGoogleRejectsInvalidToken() throws Exception {
+        when(googleIdTokenVerifier.verify("google-token")).thenReturn(null);
+
+        BadRequestException exception = assertThrows(BadRequestException.class,
+            () -> ownSecurityService.signInWithGoogle("google-token"));
+
+        assertEquals(ErrorMessage.INVALID_GOOGLE_TOKEN, exception.getMessage());
+    }
+
+    @Test
+    void signInWithGoogleDoesNotExposeVerifierFailure() throws Exception {
+        when(googleIdTokenVerifier.verify("google-token")).thenThrow(new IOException("secret details"));
+
+        BadRequestException exception = assertThrows(BadRequestException.class,
+            () -> ownSecurityService.signInWithGoogle("google-token"));
+
+        assertEquals(ErrorMessage.GOOGLE_AUTHENTICATION_FAILED, exception.getMessage());
+    }
+
+    private User activatedGoogleUser() {
+        return User.builder()
+            .id(1L)
+            .email("test@gmail.com")
+            .name("Test")
+            .role(Role.ROLE_USER)
+            .userStatus(UserStatus.ACTIVATED)
+            .build();
+    }
+
+    private GoogleIdToken googleIdToken(String email, Boolean emailVerified, String givenName) {
+        GoogleIdToken.Payload payload = new GoogleIdToken.Payload();
+        payload.setEmail(email);
+        payload.setEmailVerified(emailVerified);
+        payload.set("given_name", givenName);
+        GoogleIdToken idToken = org.mockito.Mockito.mock(GoogleIdToken.class);
+        when(idToken.getPayload()).thenReturn(payload);
+        return idToken;
     }
 }
