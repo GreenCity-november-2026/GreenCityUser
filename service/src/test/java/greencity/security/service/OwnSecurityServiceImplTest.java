@@ -450,8 +450,8 @@ class OwnSecurityServiceImplTest {
     void signInWithGoogleExistingActivatedUser() throws Exception {
         User user = activatedGoogleUser();
         UserVO userVO = UserVO.builder().id(1L).email(user.getEmail()).role(Role.ROLE_USER).build();
-        when(googleIdTokenVerifier.verify("google-token"))
-            .thenReturn(googleIdToken(user.getEmail(), true, "Test"));
+        GoogleIdToken idToken = googleIdToken(user.getEmail(), true, "Test");
+        when(googleIdTokenVerifier.verify("google-token")).thenReturn(idToken);
         when(userRepo.findByEmail(user.getEmail())).thenReturn(Optional.of(user));
         when(modelMapper.map(user, UserVO.class)).thenReturn(userVO);
         when(jwtTool.createAccessToken(user.getEmail(), Role.ROLE_USER)).thenReturn("access");
@@ -469,8 +469,8 @@ class OwnSecurityServiceImplTest {
 
     @Test
     void signInWithGoogleCreatesUserWhenEmailIsVerified() throws Exception {
-        when(googleIdTokenVerifier.verify("google-token"))
-            .thenReturn(googleIdToken("new@gmail.com", true, "Ada"));
+        GoogleIdToken idToken = googleIdToken("new@gmail.com", true, "Ada");
+        when(googleIdTokenVerifier.verify("google-token")).thenReturn(idToken);
         when(userRepo.findByEmail("new@gmail.com")).thenReturn(Optional.empty());
         when(jwtTool.generateTokenKey()).thenReturn("refresh-key");
         when(userRepo.save(any(User.class))).thenAnswer(invocation -> {
@@ -499,8 +499,8 @@ class OwnSecurityServiceImplTest {
         for (UserStatus status : List.of(UserStatus.BLOCKED, UserStatus.DEACTIVATED, UserStatus.CREATED)) {
             User user = activatedGoogleUser();
             user.setUserStatus(status);
-            when(googleIdTokenVerifier.verify("google-token"))
-                .thenReturn(googleIdToken(user.getEmail(), true, "Test"));
+            GoogleIdToken idToken = googleIdToken(user.getEmail(), true, "Test");
+            when(googleIdTokenVerifier.verify("google-token")).thenReturn(idToken);
             when(userRepo.findByEmail(user.getEmail())).thenReturn(Optional.of(user));
 
             assertThrows(BadUserStatusException.class,
@@ -511,8 +511,8 @@ class OwnSecurityServiceImplTest {
 
     @Test
     void signInWithGoogleRejectsUnverifiedEmail() throws Exception {
-        when(googleIdTokenVerifier.verify("google-token"))
-            .thenReturn(googleIdToken("test@gmail.com", false, "Test"));
+        GoogleIdToken idToken = googleIdToken("test@gmail.com", false, "Test");
+        when(googleIdTokenVerifier.verify("google-token")).thenReturn(idToken);
 
         BadRequestException exception = assertThrows(BadRequestException.class,
             () -> ownSecurityService.signInWithGoogle("google-token"));
